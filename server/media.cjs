@@ -5,6 +5,7 @@ const { pipeline } = require('node:stream/promises');
 const { Transform } = require('node:stream');
 const axios = require('axios');
 const hongguo = require('../src/native/hongguo');
+const openhongguo = require('../src/native/openhongguo-source');
 const { webMediaRequestOptions } = require('../src/native/web-media-guard');
 const { meetsDownloadQuality } = require('../src/native/download-quality');
 const { readMergeInfo } = require('../src/native/merge-plan');
@@ -43,7 +44,18 @@ function mediaGuard(value) {
   const redirect = guarded.beforeRedirect;
   return { ...guarded, proxy: false, beforeRedirect(options, response, request) { mediaGuard(new URL(response.headers.location, request.url).href); redirect(options, response, request); } };
 }
-async function series(id) {
+const seriesInfoCache = new Map();
+async function seriesInfo(id) {
+  const cached = seriesInfoCache.get(id);
+  if (cached && cached.expires > Date.now()) return cached.value;
+  let value = null;
+  try { value = await openhongguo.seriesInfo(id, { deadline: Date.now() + 4000 }); } catch { value = null; }
+  seriesInfoCache.set(id, { value, expires: Date.now() + (value ? 30 * 60 * 1000 : 2 * 60 * 1000) });
+  while (seriesInfoCache.size > 100) seriesInfoCache.delete(seriesInfoCache.keys().next().value);
+  return value;
+}
+async function series(id, options = {}) {
+  const metadataPromise = options.metadata === true ? seriesInfo(id) : Promise.resolve(null);
   const result = await hongguo.fetchEpisodeList(numericId(id), { deadline: Date.now() + 25000 });
   const seen = new Set();
   if (String(result.series_id) !== id || !Array.isArray(result.episodes) || !result.episodes.length || result.episodes.length > 1000) throw fail('剧集目录无效', 502);
@@ -53,18 +65,19 @@ async function series(id) {
     seen.add(vid); return { vid, vid_index: index + 1, title: String(episode.title || '') };
   });
   if (Number(result.total) && Number(result.total) !== episodes.length) throw fail('剧集目录不完整', 502);
-  const description = String(result.description || '').trim() || String(episodes.find(item => item.title)?.title || '').trim();
-  return { series_id: id, series_title: String(result.series_title || '未命名短剧'), cover: String(result.cover || ''), description, total: episodes.length, episodes };
+  const metadata = await metadataPromise;
+  const description = String(result.description || '').trim() || String(metadata?.description || '').trim() || String(episodes.find(item => item.title)?.title || '').trim();
+  return { series_id: id, series_title: String(result.series_title || metadata?.series_title || '未命名短剧'), cover: String(result.cover || metadata?.cover || ''), description, metadata: metadata || null, total: episodes.length, episodes };
 }
 async function download(task, store, signal, update) {
   throwIfAborted(signal);
   const destination = store.output(task);
   if (fs.existsSync(destination)) {
     await verify(destination, task.quality, signal);
-    try { await writeEpisodeMetadata(store, task, await series(task.seriesId)); } catch {}
+    try { await writeEpisodeMetadata(store, task, await series(task.seriesId, { metadata: true })); } catch {}
     return;
   }
-  const detail = await series(task.seriesId);
+  const detail = await series(task.seriesId, { metadata: true });
   if (!detail.episodes.some(item => item.vid === task.vid && item.vid_index === task.episodeIndex)) throw fail('分集目录已改变，请重新选集');
   throwIfAborted(signal);
   const info = await hongguo.fetchPlayUrlSingle(task.vid, task.seriesId, { quality: task.quality, signal });

@@ -448,6 +448,52 @@ function createOpenhongguoSource({
     }
   }
 
+  async function seriesInfo(seriesId, options = {}) {
+    throwIfAborted(options.signal);
+    const sid = String(seriesId);
+    if (!/^\d{1,30}$/.test(sid)) throw Object.assign(new Error('红果剧集编号无效'), { code: 'INVALID_OPTIONS' });
+    const requestedTimeout = Number(options.timeoutMs) > 0 ? Number(options.timeoutMs) : 8000;
+    const deadline = Number(options.deadline) > 0 ? Number(options.deadline) : Date.now() + requestedTimeout;
+    const timeout = Math.max(1, Math.min(requestedTimeout, deadline - Date.now()));
+    const budget = boundedSignal(options.signal, timeout);
+    try {
+      throwIfAborted(budget.signal);
+      const client = await withAbort(getClient(), budget.signal);
+      throwIfAborted(budget.signal);
+      const series = await withAbort(client.getSeries(sid), budget.signal);
+      if (!series || typeof series !== 'object' || String(series.id || '') !== sid) {
+        throw Object.assign(new Error('openhongguo 未返回有效剧集信息'), { code: 'INVALID_RESPONSE' });
+      }
+      const tags = [];
+      const seen = new Set();
+      for (const row of Array.isArray(series.rows) ? series.rows : []) {
+        if (Number(row?.kind) !== 3) continue;
+        const text = String(row?.text || '').trim();
+        if (text && text.length <= 24 && !seen.has(text)) { seen.add(text); tags.push(text); }
+      }
+      return {
+        series_id: sid,
+        series_title: String(series.title || '').trim(),
+        description: String(series.description || '').trim(),
+        cover: safeCoverUrl(series.cover_url),
+        episode_count: Number(series.episode_count) || 0,
+        heat: Number(series.heat) || 0,
+        play_count: Number(series.play_count) || 0,
+        follow_count: Number(series.follow_count) || 0,
+        created_at: String(series.created_at || ''),
+        is_multi_season: series.is_multi_season === true,
+        season_index: Number(series.season_index) || 0,
+        related_album_id: String(series.related_album_id || ''),
+        tags: tags.slice(0, 12),
+      };
+    } catch (error) {
+      throwIfAborted(budget.signal);
+      throw noteFailure(error);
+    } finally {
+      budget.dispose();
+    }
+  }
+
   async function seasons(seriesId, options = {}) {
     throwIfAborted(options.signal);
     const sid = String(seriesId);
@@ -481,7 +527,7 @@ function createOpenhongguoSource({
     }
   }
 
-  return { resolve, list, search, seasons };
+  return { resolve, list, search, seasons, seriesInfo };
 }
 
 const provider = createOpenhongguoSource();
@@ -497,4 +543,5 @@ module.exports = {
   fetchPlayUrlSingle: (...args) => provider.resolve(...args),
   search: (...args) => provider.search(...args),
   seasons: (...args) => provider.seasons(...args),
+  seriesInfo: (...args) => provider.seriesInfo(...args),
 };

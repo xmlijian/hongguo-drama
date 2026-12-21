@@ -9,6 +9,7 @@ const execFileAsync = promisify(execFile);
 
 const XML_HEADER = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>';
 const FFMPEG = process.env.FFMPEG_PATH || '/usr/local/bin/ffmpeg';
+const NFO_VERSION = '2';
 function clean(value, max = 5000) {
   return String(value ?? '').replace(/[\x00-\x08\x0b\x0c\x0e-\x1f]/g, '').trim().slice(0, max);
 }
@@ -31,10 +32,25 @@ function writeIfChanged(file, content) {
   return true;
 }
 function seriesMeta(task, detail) {
-  const seriesTitle = clean(detail?.series_title || task.seriesTitle || '未命名短剧', 200) || '未命名短剧';
-  const description = clean(detail?.description || task.episodeTitle || '', 5000);
-  const cover = clean(detail?.cover || '', 2000);
-  return { seriesId: String(task.seriesId), seriesTitle, description, cover };
+  const info = detail?.metadata && typeof detail.metadata === 'object' ? detail.metadata : {};
+  const seriesTitle = clean(detail?.series_title || info.series_title || task.seriesTitle || '未命名短剧', 200) || '未命名短剧';
+  const description = clean(detail?.description || info.description || task.episodeTitle || '', 5000);
+  const cover = clean(detail?.cover || info.cover || '', 2000);
+  const tags = [];
+  for (const raw of [...(Array.isArray(info.tags) ? info.tags : []), '短剧']) {
+    const tag = clean(raw, 24);
+    if (tag && !tags.includes(tag)) tags.push(tag);
+  }
+  let year = 0, premiered = '';
+  const dateMatch = String(info.created_at || '').match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (dateMatch) {
+    const value = Number(dateMatch[1]);
+    if (value >= 1900 && value <= 2100) {
+      year = value;
+      premiered = `${dateMatch[1]}-${dateMatch[2]}-${dateMatch[3]}`;
+    }
+  }
+  return { seriesId: String(task.seriesId), seriesTitle, description, cover, tags: tags.slice(0, 10), year, premiered };
 }
 function upgradedCoverUrl(url) {
   return String(url || '').replace(/~tplv-shrink:\d+:0\.image\b/i, '~tplv-shrink:1080:0.image');
@@ -44,7 +60,10 @@ function tvshowNfo(meta) {
     `  <title>${xml(meta.seriesTitle)}</title>`,
     `  <originaltitle>${xml(meta.seriesTitle)}</originaltitle>`];
   if (meta.description) lines.push(`  <plot>${xml(meta.description)}</plot>`);
-  lines.push('  <genre>短剧</genre>', '  <studio>红果短剧</studio>',
+  if (meta.year) lines.push(`  <year>${meta.year}</year>`);
+  if (meta.premiered) lines.push(`  <premiered>${xml(meta.premiered)}</premiered>`);
+  for (const genre of meta.tags || ['短剧']) lines.push(`  <genre>${xml(genre)}</genre>`);
+  lines.push('  <studio>红果短剧</studio>',
     `  <uniqueid type="hongguo" default="true">${xml(meta.seriesId)}</uniqueid>`,
     '  <thumb aspect="poster">poster.jpg</thumb>',
     '  <fanart>fanart.jpg</fanart>', '</tvshow>');
@@ -128,6 +147,7 @@ async function ensureSeriesMetadata(store, task, detail) {
   const seasonDir = store.seasonDirectory(task);
   writeIfChanged(path.join(dir, 'tvshow.nfo'), tvshowNfo(meta));
   writeIfChanged(path.join(seasonDir, 'season.nfo'), seasonNfo(meta));
+  writeIfChanged(path.join(dir, '.nfo-version'), NFO_VERSION);
   const posterFile = path.join(dir, 'poster.jpg');
   const folderFile = path.join(dir, 'folder.jpg');
   const fanartFile = path.join(dir, 'fanart.jpg');
@@ -187,7 +207,9 @@ async function backfillMissingMetadata(store, fetchSeries) {
     if (!needs) {
       try {
         const dir = store.directory(completed[0]);
-        if (!fs.existsSync(path.join(dir, 'tvshow.nfo')) || !fs.existsSync(path.join(dir, 'poster.jpg')) || !fs.existsSync(path.join(dir, 'fanart.jpg'))) needs = true;
+        let version = '';
+        try { version = fs.readFileSync(path.join(dir, '.nfo-version'), 'utf8').trim(); } catch {}
+        if (!version || version !== NFO_VERSION || !fs.existsSync(path.join(dir, 'tvshow.nfo')) || !fs.existsSync(path.join(dir, 'poster.jpg')) || !fs.existsSync(path.join(dir, 'fanart.jpg'))) needs = true;
       } catch {}
     }
     if (!needs) continue;

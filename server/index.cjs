@@ -149,7 +149,7 @@ function createApp({ token, dataRoot, downloadRoot, media = defaultMedia, search
         if (reading >= 2) throw fail('上游查询繁忙，请稍后重试', 429);
         reading++;
         try {
-          const resolved = await resolveShare(payload.text, { series: media.series, deadline: Date.now() + 20000 });
+          const resolved = await resolveShare(payload.text, { series: id => media.series(id, { metadata: true }), deadline: Date.now() + 20000 });
           send(200, { success: true, ...resolved });
         } finally { reading--; }
         return;
@@ -242,7 +242,7 @@ if (require.main === module) {
     if (!Number.isInteger(port) || port < 1 || port > 65535) throw fail('端口无效');
     app.server.listen(port, process.env.HOST || '0.0.0.0', () => {
       console.log(`Hongguo Web listening on port ${port}`);
-      setImmediate(() => backfillMissingMetadata(app.store, defaultMedia.series).catch(() => {}));
+      setImmediate(() => backfillMissingMetadata(app.store, id => defaultMedia.series(id, { metadata: true })).catch(() => {}));
     });
     app.server.on('error', error => { console.error(`服务启动失败：${error.code || '未知'}`); process.exit(1); });
     for (const event of ['SIGTERM', 'SIGINT']) process.once(event, () => { app.close().then(() => process.exit(0), () => process.exit(1)); });
