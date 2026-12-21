@@ -268,3 +268,26 @@ test('startup removes stale download staging directories only', () => {
   assert.equal(fs.existsSync(userDir), true);
   fs.rmSync(root, { recursive: true, force: true });
 });
+
+test('task cleanup removes only selected finished records while keeping files and active tasks', async t => {
+  const { app, api } = await setup(t);
+  const base = { type: 'download', seriesId: '123', seriesTitle: '清理测试', quality: 'auto' };
+  const done = makeTask({ ...base, vid: '201', episodeIndex: 1, episodeTitle: '第一集' });
+  const failed = makeTask({ ...base, vid: '202', episodeIndex: 2, episodeTitle: '第二集' });
+  const active = makeTask({ ...base, vid: '203', episodeIndex: 3, episodeTitle: '第三集' });
+  app.store.add([done, failed, active]);
+  fs.writeFileSync(app.store.artifactPath(done), 'video');
+  app.store.complete(done);
+  failed.status = 'failed'; failed.error = '旧失败'; active.status = 'queued';
+  app.store.save();
+  const file = app.store.artifactPath(done);
+  assert.equal((await api('/api/tasks/cleanup', { scope: 'active' })).status, 400);
+  const completed = await api('/api/tasks/cleanup', { scope: 'completed' });
+  assert.equal(completed.status, 200);
+  assert.equal(completed.body.removed, 1);
+  assert.deepEqual(app.store.tasks.map(task => task.id), [failed.id, active.id]);
+  assert.ok(fs.existsSync(file));
+  const finished = await api('/api/tasks/cleanup', { scope: 'finished' });
+  assert.equal(finished.body.removed, 1);
+  assert.deepEqual(app.store.tasks.map(task => task.id), [active.id]);
+});

@@ -45,3 +45,23 @@ test('Storage removes stale failed duplicates after the same episode completes',
   assert.deepEqual(store.tasks.map(task => task.id), [completed.id]);
   assert.equal(store.tasks[0].status, 'completed');
 });
+
+test('Storage prunes expired finished records on startup while keeping active tasks', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'hg-storage-retention-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const dataRoot = path.join(root, 'data');
+  const downloadRoot = path.join(root, 'downloads');
+  fs.mkdirSync(dataRoot);
+  fs.mkdirSync(downloadRoot);
+  const store = new Storage(dataRoot, downloadRoot);
+  const base = { type: 'download', seriesId: '1234567890123456789', seriesTitle: '保留测试', quality: 'auto' };
+  const old = { ...base, id: '33333333-3333-4333-8333-333333333333', vid: '1111111111111111111', episodeIndex: 1, episodeTitle: '旧记录', status: 'queued', progress: 0, error: '', createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() };
+  const active = { ...base, id: '44444444-4444-4444-8444-444444444444', vid: '2222222222222222222', episodeIndex: 2, episodeTitle: '等待中', status: 'queued', progress: 0, error: '', createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() };
+  store.add([old, active]);
+  fs.writeFileSync(store.artifactPath(old), 'video');
+  store.complete(old);
+  old.updatedAt = '2000-01-01T00:00:00.000Z';
+  store.save();
+  const reloaded = new Storage(dataRoot, downloadRoot, { retentionDays: 30 });
+  assert.deepEqual(reloaded.tasks.map(task => task.id), [active.id]);
+});

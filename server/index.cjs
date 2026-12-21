@@ -26,10 +26,10 @@ async function body(request) {
   for await (const chunk of request) { bytes += chunk.length; if (bytes > 65536) throw fail('请求过大', 413); chunks.push(chunk); }
   try { return JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { throw fail('JSON 格式无效'); }
 }
-function createApp({ token, dataRoot, downloadRoot, media = defaultMedia, search = searchHongguo, autoStart = true }) {
+function createApp({ token, dataRoot, downloadRoot, media = defaultMedia, search = searchHongguo, autoStart = true, retentionDays = 30 }) {
   if (typeof token !== 'string' || token.length < 1 || token.length > 256 || /\s/.test(token)) throw fail('必须配置 1 至 256 字符的 HONGGUO_TOKEN，不得含空白');
   const digest = crypto.createHash('sha256').update(`Bearer ${token}`).digest();
-  const store = new Storage(dataRoot, downloadRoot);
+  const store = new Storage(dataRoot, downloadRoot, { retentionDays });
   let active, stopped = false, reading = 0, shuttingDown, nextDownloadAt = 0, downloadTimer;
   const controllerById = new Map();
   const authorized = request => crypto.timingSafeEqual(digest, crypto.createHash('sha256').update(String(request.headers.authorization || '')).digest());
@@ -143,6 +143,19 @@ function createApp({ token, dataRoot, downloadRoot, media = defaultMedia, search
       }
       if (request.method !== 'POST') throw fail('接口不存在', 404);
       const payload = await body(request);
+      if (route === '/api/tasks/cleanup') {
+        assertFields(payload, ['scope']);
+        const scope = payload.scope || 'finished';
+        const scopes = {
+          finished: ['completed', 'failed', 'cancelled', 'interrupted'],
+          completed: ['completed'],
+          failed: ['failed', 'cancelled', 'interrupted'],
+        };
+        if (!Object.hasOwn(scopes, scope)) throw fail('清理范围无效');
+        store.checkRoot();
+        const removed = store.removeTasks(scopes[scope]);
+        return send(200, { success: true, removed, remaining: store.tasks.length });
+      }
       if (route === '/api/resolve') {
         assertFields(payload, ['text']);
         if (typeof payload.text !== 'string' || !payload.text.trim() || payload.text.length > 8192) throw fail('分享链接内容无效');
@@ -237,7 +250,7 @@ function createApp({ token, dataRoot, downloadRoot, media = defaultMedia, search
 }
 if (require.main === module) {
   try {
-    const app = createApp({ token: process.env.HONGGUO_TOKEN, dataRoot: process.env.DATA_DIR || '/data', downloadRoot: process.env.DOWNLOAD_DIR || '/downloads' });
+    const app = createApp({ token: process.env.HONGGUO_TOKEN, dataRoot: process.env.DATA_DIR || '/data', downloadRoot: process.env.DOWNLOAD_DIR || '/downloads', retentionDays: Number(process.env.HONGGUO_TASK_RETENTION_DAYS || 30) });
     const port = Number(process.env.PORT || 3000);
     if (!Number.isInteger(port) || port < 1 || port > 65535) throw fail('端口无效');
     app.server.listen(port, process.env.HOST || '0.0.0.0', () => {

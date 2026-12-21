@@ -383,7 +383,8 @@ function renderTasks() {
     checkbox.disabled = !eligible;
     checkbox.checked = state.merging.has(task.id);
     checkbox.dataset.taskControl = `select-${task.id}`;
-    const episode = task.type === 'merge' ? '合并文件' : (task.episodeTitle || `第 ${task.episodeIndex} 集`);
+    const episodeTitle = String(task.episodeTitle || '').trim();
+    const episode = task.type === 'merge' ? '合并文件' : (episodeTitle && episodeTitle.length <= 40 ? episodeTitle : `第 ${task.episodeIndex} 集`);
     checkbox.setAttribute('aria-label', `选择合并：${task.seriesTitle} ${episode}`);
     checkbox.addEventListener('change', () => {
       if (checkbox.checked) {
@@ -473,6 +474,22 @@ async function taskAction(id, action, button) {
 }
 $('refresh-tasks').addEventListener('click', refreshTasks);
 $('task-filter').addEventListener('change', renderTasks);
+$('cleanup-tasks').addEventListener('click', async () => {
+  const scope = $('cleanup-scope').value;
+  const labels = { finished: '已结束的任务记录', completed: '已完成的记录', failed: '失败/取消/中断记录' };
+  if (!window.confirm(`确定清理${labels[scope] || '任务记录'}？只删除记录，不会删除已下载的视频文件。`)) return;
+  const button = $('cleanup-tasks');
+  const session = state.session;
+  button.disabled = true;
+  try {
+    const data = await api('/tasks/cleanup', { scope });
+    if (session !== state.session) return;
+    notice(`已清理 ${data.removed} 条记录，剩余 ${data.remaining} 条；视频文件未受影响。`);
+    await refreshTasks();
+  } catch (error) {
+    if (session === state.session) notice(error, true);
+  } finally { button.disabled = false; }
+});
 $('merge').addEventListener('click', async () => {
   if ($('merge').disabled) return;
   const session = state.session;

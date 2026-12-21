@@ -64,10 +64,10 @@
 
       <section id="view-tasks" aria-labelledby="tasks-title" hidden>
         <div class="section-heading"><div><h1 id="tasks-title">下载任务</h1><p>勾选同一部剧已完成的分集，按集号顺序合并。</p></div><button id="refresh-tasks" type="button">刷新</button></div>
-        <div class="task-toolbar"><label for="task-filter">显示</label><select id="task-filter"><option value="all">全部任务</option><option value="active">进行中</option><option value="completed">已完成</option><option value="failed">需要处理</option></select><button id="merge" class="primary" type="button" disabled>合并已选分集（0）</button></div>
+        <div class="task-toolbar"><label for="task-filter">显示</label><select id="task-filter"><option value="all">全部任务</option><option value="active">进行中</option><option value="completed">已完成</option><option value="failed">需要处理</option></select><label for="cleanup-scope">清理</label><select id="cleanup-scope"><option value="finished">已结束记录</option><option value="completed">已完成记录</option><option value="failed">失败/取消/中断记录</option></select><div class="task-toolbar-actions"><button id="cleanup-tasks" type="button">清理记录</button><button id="merge" class="primary" type="button" disabled>合并已选分集（0）</button></div></div>
         <p id="tasks-status" role="status" class="hint"></p>
         <div id="tasks" class="tasks"></div>
-        <p class="hint">取消只停止当前任务，保留已完成文件。合并保留原分集；输出位置见任务详情。</p>
+        <p class="hint">取消只停止当前任务，保留已完成文件。合并保留原分集；输出位置见任务详情。清理记录只删除任务历史，不会删除已下载的视频文件；已结束记录默认保留 30 天。</p>
       </section>
 
       <section id="view-api" class="api-page" aria-labelledby="api-title" hidden>
@@ -85,6 +85,7 @@
           <tr><td><code>GET /api/series/:seriesId</code></td><td>剧集详情，<code>series.episodes</code> 提供分集 <code>vid</code></td></tr>
           <tr><td><code>POST /api/downloads</code></td><td><code>{"seriesId":"剧集ID","episodeIds":["分集vid"],"quality":"auto"}</code></td></tr>
           <tr><td><code>GET /api/tasks</code></td><td>下载与合并状态，结果位于 <code>tasks</code></td></tr>
+          <tr><td><code>POST /api/tasks/cleanup</code></td><td><code>{"scope":"finished"}</code>，清理已结束的任务记录（不删除视频文件）；范围还可为 <code>completed</code>、<code>failed</code></td></tr>
           <tr><td><code>POST /api/tasks/:id/retry</code></td><td>重试失败、取消或中断的任务，正文 <code>{}</code></td></tr>
           <tr><td><code>POST /api/tasks/:id/cancel</code></td><td>取消等待或运行中的任务，正文 <code>{}</code></td></tr>
           <tr><td><code>POST /api/merge</code></td><td><code>{"taskIds":["下载任务ID1","下载任务ID2"]}</code>，至少两个同剧已完成分集</td></tr>

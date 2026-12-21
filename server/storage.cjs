@@ -24,8 +24,9 @@ function numericId(value) { if (typeof value !== 'string' || !SERIES.test(value)
 function safeTitle(value) { return String(value || '未命名短剧').normalize('NFKC').replace(/[\x00-\x1f\x7f/\\:*?"<>|]/g, '_').replace(/^\.+|[. ]+$/g, '').slice(0, 60) || '未命名短剧'; }
 
 class Storage {
-  constructor(dataRoot, downloadRoot) {
+  constructor(dataRoot, downloadRoot, options = {}) {
     this.dataRoot = path.resolve(dataRoot); this.root = path.resolve(downloadRoot);
+    this.retentionDays = Number.isFinite(Number(options.retentionDays)) ? Number(options.retentionDays) : 30;
     for (const dir of [this.dataRoot, this.root]) {
       fs.mkdirSync(dir, { recursive: true });
       if (fs.lstatSync(dir).isSymbolicLink()) throw fail('挂载目录不可是符号链接');
@@ -52,7 +53,29 @@ class Storage {
     this.cleanupTemporary();
     this.reconcileCompleted();
     this.pruneDuplicateFailures();
+    this.pruneExpired();
     this.save();
+  }
+  pruneExpired() {
+    if (!Number.isFinite(this.retentionDays) || this.retentionDays <= 0) return 0;
+    const cutoff = Date.now() - this.retentionDays * 86400000;
+    const finished = new Set(['completed', 'failed', 'cancelled', 'interrupted']);
+    const before = this.tasks.length;
+    this.tasks = this.tasks.filter(task => {
+      if (!finished.has(task.status)) return true;
+      const time = Date.parse(task.updatedAt || task.createdAt || '');
+      return !Number.isFinite(time) || time >= cutoff;
+    });
+    return before - this.tasks.length;
+  }
+  removeTasks(statuses) {
+    const targets = new Set(statuses.filter(status => !['queued', 'running'].includes(status)));
+    const before = this.tasks;
+    const removed = before.filter(task => targets.has(task.status));
+    if (!removed.length) return 0;
+    this.tasks = before.filter(task => !targets.has(task.status));
+    try { this.save(); } catch (error) { this.tasks = before; throw error; }
+    return removed.length;
   }
   pruneDuplicateFailures() {
     const completed = new Set();

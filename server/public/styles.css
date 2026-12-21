@@ -75,7 +75,8 @@ main { max-width: 1280px; min-height: 66vh; padding: 32px 36px 48px; margin: aut
 .download-toolbar button { flex: 1; }
 .detail-pane .hint { margin-top: 12px; }
 .task-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-bottom: 12px; }
-.task-toolbar button { margin-left: auto; }
+.task-toolbar-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-left: auto; }
+.task-toolbar button { margin-left: 0; }
 .tasks { margin: 16px 0; border-top: 1px solid var(--border); }
 .task { display: grid; grid-template-columns: 24px minmax(0, 1fr) auto; align-items: start; gap: 16px; padding: 20px 0; border-bottom: 1px solid var(--border); }
 .task-check { margin: 4px 0 0; width: 18px; height: 18px; min-height: 18px; accent-color: var(--accent); }
