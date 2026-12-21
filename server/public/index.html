@@ -17,7 +17,7 @@
       <p>搜索剧集、批量下载，再将已完成的分集合并。</p>
       <label for="token">访问令牌</label>
       <input id="token" type="password" required autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="输入部署时设置的访问令牌">
-      <p class="hint">由 NAS 管理员设置，无默认密码。令牌仅保留在当前页面内存，刷新后需重新输入。</p>
+      <p class="hint">由 NAS 管理员设置，无默认密码。令牌会保存在当前浏览器中，刷新页面后自动连接；点击右上角“断开连接”可清除。</p>
       <button id="login-button" class="primary" type="submit">连接 NAS</button>
       <p id="login-error" class="error" role="alert" hidden></p>
     </form>

@@ -4,6 +4,17 @@ const $ = (id) => document.getElementById(id);
 const state = { token: '', session: 0, page: 1, query: '', series: null, tasks: [], selected: new Set(), merging: new Set(), timer: null, refreshing: false, downloading: false, mergePending: false, detailRequest: 0, searchRequest: 0 };
 const pending = new Set();
 const statusNames = { queued: '等待中', running: '进行中', completed: '已完成', failed: '失败', cancelled: '已取消', interrupted: '已中断' };
+const TOKEN_KEY = 'hongguo-drama-token';
+
+function loadStoredToken() {
+  try { return localStorage.getItem(TOKEN_KEY) || ''; } catch { return ''; }
+}
+function saveStoredToken(token) {
+  try { localStorage.setItem(TOKEN_KEY, token); } catch { /* 隐私模式或存储不可用时仅保留当前会话 */ }
+}
+function clearStoredToken() {
+  try { localStorage.removeItem(TOKEN_KEY); } catch { /* 忽略存储不可用 */ }
+}
 
 function element(tag, text, className) {
   const node = document.createElement(tag);
@@ -56,9 +67,10 @@ async function api(path, body) {
   }
 }
 
-function disconnect(message = '') {
+function disconnect(message = '', clearStored = true) {
   state.session += 1;
   state.token = '';
+  if (clearStored) clearStoredToken();
   clearTimeout(state.timer);
   for (const controller of pending) controller.abort();
   pending.clear();
@@ -98,11 +110,9 @@ function showView(view) {
   if (view === 'tasks' && state.token) refreshTasks();
 }
 
-$('login-form').addEventListener('submit', async (event) => {
-  event.preventDefault();
+async function connect(token) {
   if ($('login-button').disabled) return;
-  state.token = $('token').value.trim();
-  $('token').value = '';
+  state.token = String(token || '').trim();
   if (!state.token) return;
   state.session += 1;
   const session = state.session;
@@ -112,6 +122,7 @@ $('login-form').addEventListener('submit', async (event) => {
   try {
     const data = await api('/status');
     if (session !== state.session) return;
+    saveStoredToken(state.token);
     $('version').textContent = (data.version || '').replace(/^(\d+\.\d+)\.0$/, '$1');
     $('download-root').textContent = `容器下载目录：${data.downloadRoot || '/downloads'}`;
     $('connection-status').textContent = '已连接';
@@ -122,11 +133,17 @@ $('login-form').addEventListener('submit', async (event) => {
     $('query').focus();
     refreshTasks();
   } catch (error) {
-    if (session === state.session) disconnect(safeMessage(error));
+    if (session === state.session) disconnect(safeMessage(error), false);
   } finally {
     $('login-button').disabled = false;
     $('login-button').textContent = '连接 NAS';
   }
+}
+$('login-form').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const token = $('token').value.trim();
+  $('token').value = '';
+  await connect(token);
 });
 $('logout').addEventListener('click', () => disconnect());
 for (const button of document.querySelectorAll('[data-view]')) button.addEventListener('click', () => showView(button.dataset.view));
@@ -476,4 +493,11 @@ $('merge').addEventListener('click', async () => {
 $('api-origin').textContent = window.location.origin;
 $('api-example').textContent = `# 在终端设置 HONGGUO_TOKEN 后调用；勿将真实令牌写入分享的脚本\ncurl --fail --silent --show-error \\\n  -H "Authorization: Bearer $HONGGUO_TOKEN" \\\n  '${window.location.origin}/api/status'`;
 window.addEventListener('pagehide', () => { state.token = ''; for (const controller of pending) controller.abort(); clearTimeout(state.timer); });
-window.addEventListener('pageshow', (event) => { if (event.persisted) disconnect(); });
+window.addEventListener('pageshow', (event) => {
+  if (!event.persisted) return;
+  disconnect('', false);
+  const saved = loadStoredToken();
+  if (saved) connect(saved);
+});
+const savedToken = loadStoredToken();
+if (savedToken) connect(savedToken);
