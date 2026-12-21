@@ -38,8 +38,9 @@ async function verify(file, quality, signal, expectedDuration = 0) {
 }
 function mediaGuard(value) {
   const url = new URL(value);
-  const domains = ['qznovelvod.com', 'fqnovelvod.com', 'douyinvod.com', 'bytecdn.cn', 'bytecdn.com', 'ibytedtos.com', 'bdcgslb.com', 'vegslb.com'];
-  if (url.protocol !== 'https:' || url.username || url.password || (url.port && url.port !== '443') || !domains.some(domain => url.hostname === domain || url.hostname.endsWith(`.${domain}`))) throw fail('片源不属于允许的官方 HTTPS CDN');
+  // 不维护静态 CDN 域名白名单：上游会更换边缘节点域名。改为只允许公网 HTTPS，
+  // 由 webMediaRequestOptions 校验并固定每次 DNS 解析结果，阻止私网、回环与 Fake-IP。
+  if (url.protocol !== 'https:' || url.username || url.password || (url.port && url.port !== '443')) throw fail('片源必须来自公网 HTTPS 地址');
   const guarded = webMediaRequestOptions(value);
   const redirect = guarded.beforeRedirect;
   return { ...guarded, proxy: false, beforeRedirect(options, response, request) { mediaGuard(new URL(response.headers.location, request.url).href); redirect(options, response, request); } };
