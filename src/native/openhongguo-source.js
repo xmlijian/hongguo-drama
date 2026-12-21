@@ -27,7 +27,7 @@ function profilePath() {
       ? process.env.LOCALAPPDATA || path.join(home, 'AppData', 'Local')
       : process.platform === 'darwin'
       ? path.join(home, 'Library', 'Application Support')
-      : process.env.XDG_CONFIG_HOME || path.join(home, '.config');
+      : process.env.XDG_CONFIG_HOME || (process.env.DATA_DIR ? path.join(process.env.DATA_DIR, '.config') : path.join(home, '.config'));
     return path.join(base, 'openhongguo', 'anonymous.json');
   }
 }
@@ -448,7 +448,40 @@ function createOpenhongguoSource({
     }
   }
 
-  return { resolve, list, search };
+  async function seasons(seriesId, options = {}) {
+    throwIfAborted(options.signal);
+    const sid = String(seriesId);
+    if (!/^\d{1,30}$/.test(sid)) throw Object.assign(new Error('红果剧集编号无效'), { code: 'INVALID_OPTIONS' });
+    const requestedTimeout = Number(options.timeoutMs) > 0 ? Number(options.timeoutMs) : 10000;
+    const deadline = Number(options.deadline) > 0 ? Number(options.deadline) : Date.now() + requestedTimeout;
+    const timeout = Math.max(1, Math.min(requestedTimeout, deadline - Date.now()));
+    const budget = boundedSignal(options.signal, timeout);
+    try {
+      throwIfAborted(budget.signal);
+      const client = await withAbort(getClient(), budget.signal);
+      throwIfAborted(budget.signal);
+      const album = await withAbort(client.seasons(sid), budget.signal);
+      if (!album || typeof album !== 'object') {
+        throw Object.assign(new Error('openhongguo 未返回季信息'), { code: 'INVALID_RESPONSE' });
+      }
+      const list = (Array.isArray(album.seasons) ? album.seasons : []).map(item => ({
+        series_id: String(item?.series_id || ''),
+        title: String(item?.title || '').trim(),
+        index: Number(item?.index) || 0,
+        cover: safeCoverUrl(item?.cover_url),
+        episode_count: Number(item?.episode_count) || 0,
+      })).filter(item => /^\d{1,30}$/.test(item.series_id) && item.index >= 1 && item.title)
+        .sort((a, b) => a.index - b.index);
+      return { album_id: String(album.id || ''), title: String(album.title || '').trim(), seasons: list };
+    } catch (error) {
+      throwIfAborted(budget.signal);
+      throw noteFailure(error);
+    } finally {
+      budget.dispose();
+    }
+  }
+
+  return { resolve, list, search, seasons };
 }
 
 const provider = createOpenhongguoSource();
@@ -463,4 +496,5 @@ module.exports = {
   fetchEpisodeList: (...args) => provider.list(...args),
   fetchPlayUrlSingle: (...args) => provider.resolve(...args),
   search: (...args) => provider.search(...args),
+  seasons: (...args) => provider.seasons(...args),
 };

@@ -170,7 +170,11 @@ async function search(page) {
       } catch { /* Missing covers do not block selecting a series. */ }
       const label = element('span');
       label.append(element('span', result.series_title || '未命名剧集', 'result-title'));
-      label.append(element('span', result.total ? `共 ${result.total} 集 · 查看分集` : '查看分集', 'result-meta'));
+      const meta = [];
+      if (Number(result.season) > 1 || result.multi_season) meta.push(`第 ${Number(result.season) || 1} 季`);
+      if (result.total) meta.push(`共 ${result.total} 集`);
+      meta.push('查看分集');
+      label.append(element('span', meta.join(' · '), 'result-meta'));
       button.append(label);
       button.addEventListener('click', () => loadSeries(result.series_id));
       $('results').append(button);

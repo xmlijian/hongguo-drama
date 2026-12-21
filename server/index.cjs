@@ -118,6 +118,8 @@ function createApp({ token, dataRoot, downloadRoot, media = defaultMedia, search
               series_title: String(item.series_title || ''),
               cover: String(item.cover || ''),
               total: Number(item.episode_count ?? item.total ?? 0) || 0,
+              ...(Number.isInteger(item.season) && item.season > 0 ? { season: item.season } : {}),
+              ...(item.multi_season === true ? { multi_season: true } : {}),
             }));
             return send(200, { success: true, results, page, hasMore: result.hasMore === true || result.has_more === true });
           }
