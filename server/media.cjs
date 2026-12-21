@@ -11,6 +11,7 @@ const { readMergeInfo } = require('../src/native/merge-plan');
 const { runMerge, stopMergeChildren, publishMergedOutput } = require('../src/native/merge-runner');
 const { convertBytevc2 } = require('../src/native/bytevc2');
 const { fail, numericId } = require('./storage.cjs');
+const { writeEpisodeMetadata } = require('./nfo.cjs');
 const { throwIfAborted } = require('../src/native/request-signal');
 const { localMediaEnv } = require('../src/native/child-env');
 const MAX_BYTES = 1024 * 1024 * 1024;
@@ -52,12 +53,17 @@ async function series(id) {
     seen.add(vid); return { vid, vid_index: index + 1, title: String(episode.title || '') };
   });
   if (Number(result.total) && Number(result.total) !== episodes.length) throw fail('剧集目录不完整', 502);
-  return { series_id: id, series_title: String(result.series_title || '未命名短剧'), cover: String(result.cover || ''), total: episodes.length, episodes };
+  const description = String(result.description || '').trim() || String(episodes.find(item => item.title)?.title || '').trim();
+  return { series_id: id, series_title: String(result.series_title || '未命名短剧'), cover: String(result.cover || ''), description, total: episodes.length, episodes };
 }
 async function download(task, store, signal, update) {
   throwIfAborted(signal);
   const destination = store.output(task);
-  if (fs.existsSync(destination)) { await verify(destination, task.quality, signal); return; }
+  if (fs.existsSync(destination)) {
+    await verify(destination, task.quality, signal);
+    try { await writeEpisodeMetadata(store, task, await series(task.seriesId)); } catch {}
+    return;
+  }
   const detail = await series(task.seriesId);
   if (!detail.episodes.some(item => item.vid === task.vid && item.vid_index === task.episodeIndex)) throw fail('分集目录已改变，请重新选集');
   throwIfAborted(signal);
@@ -92,6 +98,7 @@ async function download(task, store, signal, update) {
     if (info.width && info.height && (actual.w !== Number(info.width) || actual.h !== Number(info.height))) throw fail('实际画面尺寸与片源不一致');
     signal.throwIfAborted(); store.output(task);
     publishMergedOutput(output, destination);
+    await writeEpisodeMetadata(store, task, detail);
   } finally { fs.rmSync(work, { recursive: true, force: true }); }
 }
 async function merge(task, store, signal, update) {

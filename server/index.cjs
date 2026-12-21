@@ -5,6 +5,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { Storage, fail, safeError, assertFields, numericId } = require('./storage.cjs');
 const defaultMedia = require('./media.cjs');
+const { backfillMissingMetadata } = require('./nfo.cjs');
 const { search: searchHongguo } = require('./search.cjs');
 const { DOWNLOAD_QUALITY_OPTIONS } = require('../src/native/download-quality');
 const PUBLIC = path.join(__dirname, 'public');
@@ -25,7 +26,7 @@ async function body(request) {
   try { return JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { throw fail('JSON 格式无效'); }
 }
 function createApp({ token, dataRoot, downloadRoot, media = defaultMedia, search = searchHongguo, autoStart = true }) {
-  if (typeof token !== 'string' || token.length < 32 || token.length > 256 || /\s/.test(token)) throw fail('必须配置 32 至 256 字符的 HONGGUO_TOKEN，不得含空白');
+  if (typeof token !== 'string' || token.length < 1 || token.length > 256 || /\s/.test(token)) throw fail('必须配置 1 至 256 字符的 HONGGUO_TOKEN，不得含空白');
   const digest = crypto.createHash('sha256').update(`Bearer ${token}`).digest();
   const store = new Storage(dataRoot, downloadRoot);
   let active, stopped = false, reading = 0, shuttingDown, nextDownloadAt = 0, downloadTimer;
@@ -225,7 +226,10 @@ if (require.main === module) {
     const app = createApp({ token: process.env.HONGGUO_TOKEN, dataRoot: process.env.DATA_DIR || '/data', downloadRoot: process.env.DOWNLOAD_DIR || '/downloads' });
     const port = Number(process.env.PORT || 3000);
     if (!Number.isInteger(port) || port < 1 || port > 65535) throw fail('端口无效');
-    app.server.listen(port, process.env.HOST || '0.0.0.0', () => console.log(`Hongguo Web listening on port ${port}`));
+    app.server.listen(port, process.env.HOST || '0.0.0.0', () => {
+      console.log(`Hongguo Web listening on port ${port}`);
+      setImmediate(() => backfillMissingMetadata(app.store, defaultMedia.series).catch(() => {}));
+    });
     app.server.on('error', error => { console.error(`服务启动失败：${error.code || '未知'}`); process.exit(1); });
     for (const event of ['SIGTERM', 'SIGINT']) process.once(event, () => { app.close().then(() => process.exit(0), () => process.exit(1)); });
   } catch (error) { console.error(safeError(error)); process.exitCode = 1; }

@@ -5,7 +5,9 @@ const { DOWNLOAD_QUALITY_OPTIONS } = require('../src/native/download-quality');
 
 const ID = /^[a-f0-9-]{36}$/;
 const SERIES = /^\d{1,30}$/;
+const SERIES_MARKER = '.hongguo-series.json';
 const statuses = new Set(['queued', 'running', 'completed', 'failed', 'cancelled', 'interrupted']);
+function fingerprintOf(stat) { return `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}`; }
 function fail(message, status = 400, code) { const error = Object.assign(new Error(message), { status }); if (code) error.code = code; return error; }
 function safeError(error) {
   if (error?.code === 'ENOSPC') return '存储空间不足';
@@ -46,9 +48,94 @@ class Storage {
         this.tasks.push(task);
       }
     }
+    this.migrateLayout();
     this.cleanupTemporary();
     this.reconcileCompleted();
     this.save();
+  }
+  seriesMarkerFile(dir) { return path.join(dir, SERIES_MARKER); }
+  readSeriesMarker(dir) {
+    try {
+      const value = JSON.parse(fs.readFileSync(this.seriesMarkerFile(dir), 'utf8'));
+      return typeof value?.seriesId === 'string' ? value.seriesId : null;
+    } catch { return null; }
+  }
+  writeSeriesMarker(dir, seriesId) {
+    if (this.readSeriesMarker(dir) === seriesId) return;
+    const file = this.seriesMarkerFile(dir);
+    const temporary = `${file}.${crypto.randomUUID()}.tmp`;
+    try {
+      fs.writeFileSync(temporary, JSON.stringify({ seriesId }), { mode: 0o644 });
+      fs.renameSync(temporary, file);
+    } catch (error) {
+      try { fs.unlinkSync(temporary); } catch {}
+    }
+  }
+  resolveSeriesDirectory(seriesId, seriesTitle) {
+    const base = safeTitle(seriesTitle);
+    for (const name of [base, `${base} (${seriesId})`]) {
+      const dir = path.join(this.root, name);
+      let stat;
+      try { stat = fs.lstatSync(dir); } catch { return dir; }
+      if (!stat.isDirectory() || stat.isSymbolicLink()) continue;
+      const owner = this.readSeriesMarker(dir);
+      if (owner === seriesId || owner === null) return dir;
+    }
+    return path.join(this.root, `${base} (${seriesId})`);
+  }
+  episodeBaseName(task) {
+    const episode = String(task.episodeIndex).padStart(2, '0');
+    const quality = task.quality && task.quality !== 'auto' ? ` - ${safeTitle(task.quality)}` : '';
+    return `${safeTitle(task.seriesTitle)} - S01E${episode}${quality}`;
+  }
+  migrateLayout() {
+    this.checkRoot();
+    const groups = new Map();
+    for (const task of this.tasks) {
+      if (!groups.has(task.seriesId)) groups.set(task.seriesId, { seriesId: task.seriesId, seriesTitle: task.seriesTitle, tasks: [] });
+      groups.get(task.seriesId).tasks.push(task);
+    }
+    for (const group of groups.values()) {
+      const oldDir = path.join(this.root, `${safeTitle(group.seriesTitle)}_${group.seriesId}`);
+      const targetDir = this.resolveSeriesDirectory(group.seriesId, group.seriesTitle);
+      if (oldDir !== targetDir && fs.existsSync(oldDir)) {
+        let stat;
+        try { stat = fs.lstatSync(oldDir); } catch {}
+        if (stat?.isDirectory() && !stat.isSymbolicLink()) {
+          if (!fs.existsSync(targetDir)) fs.renameSync(oldDir, targetDir);
+          else {
+            for (const entry of fs.readdirSync(oldDir)) {
+              const from = path.join(oldDir, entry), to = path.join(targetDir, entry);
+              if (!fs.existsSync(to)) fs.renameSync(from, to);
+            }
+            try { if (!fs.readdirSync(oldDir).length) fs.rmdirSync(oldDir); } catch {}
+          }
+        }
+      }
+      if (!fs.existsSync(targetDir)) continue;
+      this.writeSeriesMarker(targetDir, group.seriesId);
+      const seasonDir = path.join(targetDir, 'Season 01');
+      for (const task of group.tasks) {
+        let destination;
+        if (task.type === 'download') {
+          const legacy = path.join(targetDir, `第${String(task.episodeIndex).padStart(3, '0')}集_${task.id}.mp4`);
+          destination = path.join(seasonDir, `${this.episodeBaseName(task)}.mp4`);
+          if (fs.existsSync(legacy)) {
+            if (!fs.existsSync(seasonDir)) fs.mkdirSync(seasonDir, { mode: 0o750 });
+            if (!fs.existsSync(destination)) fs.renameSync(legacy, destination);
+          }
+        } else if (task.type === 'merge') {
+          destination = path.join(targetDir, `合并_${task.id}.mp4`);
+        } else continue;
+        if (task.status === 'completed' && fs.existsSync(destination)) {
+          const stat = fs.lstatSync(destination);
+          if (stat.isFile() && !stat.isSymbolicLink()) {
+            const fingerprint = fingerprintOf(stat);
+            if (task.artifact !== fingerprint) task.artifact = fingerprint;
+          }
+        }
+      }
+    }
   }
   checkRoot() {
     try {
@@ -64,34 +151,59 @@ class Storage {
     let entries;
     try { entries = fs.readdirSync(this.root, { withFileTypes: true }); }
     catch { throw mountChanged('下载挂载已变化，请恢复原挂载后重启服务'); }
-    for (const entry of entries) {
-      if (!entry.isDirectory() || !/_\d{1,30}$/.test(entry.name)) continue;
-      const directory = path.join(this.root, entry.name);
+    const cleanDirectory = directory => {
       let children;
       try { children = fs.readdirSync(directory, { withFileTypes: true }); }
-      catch { continue; }
+      catch { return; }
       for (const child of children) {
-        if (!/^\.download-[A-Za-z0-9]{6}$/.test(child.name)) continue;
+        if (!child.isDirectory() || !/^\.download-[A-Za-z0-9]{6}$/.test(child.name)) continue;
         const temporary = path.join(directory, child.name);
         try {
           const stat = fs.lstatSync(temporary);
           if (stat.isDirectory() && !stat.isSymbolicLink()) fs.rmSync(temporary, { recursive: true, force: true, maxRetries: 2 });
         } catch {}
       }
+    };
+    for (const entry of entries) {
+      if (!entry.isDirectory()) continue;
+      const directory = path.join(this.root, entry.name);
+      cleanDirectory(directory);
+      if (/_\d{1,30}$/.test(entry.name)) continue;
+      try {
+        const season = path.join(directory, 'Season 01');
+        if (fs.lstatSync(season).isDirectory()) cleanDirectory(season);
+      } catch {}
     }
   }
   directory(task) {
     this.checkRoot();
-    const dir = path.join(this.root, `${safeTitle(task.seriesTitle)}_${numericId(task.seriesId)}`);
+    const id = numericId(task.seriesId);
+    const dir = this.resolveSeriesDirectory(id, task.seriesTitle);
     if (!fs.existsSync(dir)) fs.mkdirSync(dir, { mode: 0o750 });
     const stat = fs.lstatSync(dir);
-    if (!stat.isDirectory() || stat.isSymbolicLink() || fs.realpathSync(dir) !== dir) throw fail('剧集目录不可是符号链接', 409);
+    if (!stat.isDirectory() || stat.isSymbolicLink() || fs.realpathSync(dir) !== dir) throw fail('剧集目录不可为符号链接', 409);
+    if (this.readSeriesMarker(dir) === null) this.writeSeriesMarker(dir, id);
+    return dir;
+  }
+  seasonDirectory(task) {
+    const dir = path.join(this.directory(task), 'Season 01');
+    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { mode: 0o750 });
+    const stat = fs.lstatSync(dir);
+    if (!stat.isDirectory() || stat.isSymbolicLink() || fs.realpathSync(dir) !== dir) throw fail('分季目录不可为符号链接', 409);
     return dir;
   }
   artifactPath(task) {
     if (!ID.test(task.id)) throw fail('任务标识无效');
-    const name = task.type === 'merge' ? `合并_${task.id}.mp4` : `第${String(task.episodeIndex).padStart(3, '0')}集_${task.id}.mp4`;
-    return path.join(this.directory(task), name);
+    if (task.type === 'merge') return path.join(this.directory(task), `合并_${task.id}.mp4`);
+    return path.join(this.seasonDirectory(task), `${this.episodeBaseName(task)}.mp4`);
+  }
+  episodeNfoPath(task) {
+    if (!ID.test(task.id) || task.type !== 'download') return '';
+    return path.join(this.seasonDirectory(task), `${this.episodeBaseName(task)}.nfo`);
+  }
+  episodeThumbPath(task) {
+    if (!ID.test(task.id) || task.type !== 'download') return '';
+    return path.join(this.seasonDirectory(task), `${this.episodeBaseName(task)}-thumb.jpg`);
   }
   output(task) {
     const file = this.artifactPath(task);
