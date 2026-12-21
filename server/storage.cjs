@@ -51,7 +51,24 @@ class Storage {
     this.migrateLayout();
     this.cleanupTemporary();
     this.reconcileCompleted();
+    this.pruneDuplicateFailures();
     this.save();
+  }
+  pruneDuplicateFailures() {
+    const completed = new Set();
+    for (const task of this.tasks) {
+      if (task.type === 'download' && task.status === 'completed') completed.add(`${task.seriesId}:${task.vid}:${task.quality}`);
+    }
+    let removed = false;
+    for (let index = this.tasks.length - 1; index >= 0; index--) {
+      const task = this.tasks[index];
+      if (task.type === 'download' && ['failed', 'cancelled', 'interrupted'].includes(task.status)
+          && completed.has(`${task.seriesId}:${task.vid}:${task.quality}`)) {
+        this.tasks.splice(index, 1);
+        removed = true;
+      }
+    }
+    return removed;
   }
   seriesMarkerFile(dir) { return path.join(dir, SERIES_MARKER); }
   readSeriesMarker(dir) {
@@ -226,6 +243,7 @@ class Storage {
   complete(task) {
     const { fingerprint } = this.artifact(task);
     this.update(task, { status: 'completed', progress: 100, artifact: fingerprint });
+    if (this.pruneDuplicateFailures()) this.save();
   }
   quarantineArtifact(task) {
     const file = this.artifactPath(task);

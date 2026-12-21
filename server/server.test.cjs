@@ -22,8 +22,9 @@ async function setup(t, options = {}) {
   t.after(async () => { await app.close(); fs.rmSync(root, { recursive: true, force: true }); });
   return { app, root, api, base };
 }
-test('requires a strong token and rejects unauthorized/cross-origin writes', async t => {
-  assert.throws(() => createApp({ token: 'short' }), /HONGGUO_TOKEN/);
+test('requires a non-empty token and rejects unauthorized/cross-origin writes', async t => {
+  assert.throws(() => createApp({ token: '' }), /HONGGUO_TOKEN/);
+  assert.throws(() => createApp({ token: 'bad token' }), /HONGGUO_TOKEN/);
   const { api } = await setup(t);
   assert.equal((await api('/api/tasks', undefined, { Authorization: '' })).status, 401);
   assert.equal((await api('/api/downloads', {}, { Origin: 'https://evil.example' })).status, 403);
@@ -133,6 +134,7 @@ test('CDN guard blocks arbitrary destinations and redirect escapes', () => {
   const guard = mediaGuard('https://v.qznovelvod.com/a');
   assert.equal(guard.proxy, false);
   assert.doesNotThrow(() => guard.beforeRedirect({}, { headers: { location: 'https://v.bdcgslb.com/video.mp4' } }, { url: 'https://v.qznovelvod.com/a' }));
+  assert.doesNotThrow(() => guard.beforeRedirect({}, { headers: { location: 'https://v.vegslb.com/video.mp4' } }, { url: 'https://v.qznovelvod.com/a' }));
   const redirected = mediaGuard('https://v.bdcgslb.com/video.mp4');
   assert.throws(() => redirected.beforeRedirect({}, { headers: { location: 'https://127.0.0.1/' } }, { url: 'https://v.bdcgslb.com/video.mp4' }));
   assert.throws(() => guard.beforeRedirect({}, { headers: { location: 'https://127.0.0.1/' } }, { url: 'https://v.qznovelvod.com/a' }));
