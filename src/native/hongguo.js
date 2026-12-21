@@ -542,46 +542,136 @@ function shareHttpUrl(value, base) {
 }
 
 /** 直接从分享 URL 里取剧集编号；取到就不需要再发网络请求。 */
-function seriesIdFromShareUrl(value) {
-  let url;
-  try { url = new URL(value); } catch (_) { return ''; }
-  const direct = url.searchParams.get('video_series_id') || url.searchParams.get('series_id');
-  if (/^\d{1,30}$/.test(direct || '')) return direct;
-  const player = url.pathname.match(/^\/player\/(\d{1,30})(?:\/|$)/);
-  if (player) return player[1];
-  const scheme = url.searchParams.get('schemeParams');
-  if (scheme) {
+function parseSchemeParams(raw) {
+  if (!raw) return {};
+  let text = String(raw);
+  for (let attempt = 0; attempt < 3; attempt += 1) {
     try {
-      const raw = decodeURIComponent(scheme);
-      const match = raw.match(/"video_id"\s*:\s*"(\d{1,30})"/);
-      if (match) return match[1];
-    } catch (_) { /* 可选参数损坏时继续走页面解析 */ }
+      const parsed = JSON.parse(text);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed;
+      break;
+    } catch (_) { /* 尝试解码下一层 */ }
+    try {
+      const decoded = decodeURIComponent(text);
+      if (decoded === text) break;
+      text = decoded;
+    } catch (_) { break; }
   }
-  return '';
+  return {};
 }
 
-async function resolveSeriesId(shareUrl) {
+function shareUrlInfo(value, depth = 0) {
+  let url;
+  try { url = new URL(value); } catch (_) { return null; }
+  if (url.username || url.password) return null;
+  const direct = url.searchParams.get('video_series_id') || url.searchParams.get('series_id');
+  const episodeRaw = Number(url.searchParams.get('episode') || url.searchParams.get('vid_index') || url.searchParams.get('index') || 0);
+  const vidIndex = Number.isInteger(episodeRaw) && episodeRaw > 0 && episodeRaw <= 10000 ? episodeRaw : 0;
+  if (/^\d{1,30}$/.test(direct || '')) return { seriesId: direct, vid: '', vidIndex };
+  const player = url.pathname.match(/^\/player\/(\d{1,30})(?:\/|$)/);
+  if (player) return { seriesId: player[1], vid: '', vidIndex };
+  for (const key of ['schemeParams', 'scheme_params']) {
+    const raw = url.searchParams.get(key);
+    if (!raw) continue;
+    const params = parseSchemeParams(raw);
+    const seriesId = String(params.video_series_id || params.series_id || '').trim();
+    if (/^\d{1,30}$/.test(seriesId)) {
+      const vid = /^\d{1,30}$/.test(String(params.vid || '')) ? String(params.vid) : '';
+      return { seriesId, vid, vidIndex };
+    }
+  }
+  if (depth < 2) {
+    for (const key of ['zlink', 'url', 'target']) {
+      const nested = url.searchParams.get(key);
+      if (!nested) continue;
+      try {
+        const next = new URL(nested, url.href);
+        if (!['http:', 'https:'].includes(next.protocol) || next.username || next.password) continue;
+        const hit = shareUrlInfo(next.href, depth + 1);
+        if (hit?.seriesId) return hit;
+      } catch (_) { /* 忽略损坏的嵌套链接 */ }
+    }
+  }
+  return null;
+}
+
+function seriesIdFromShareUrl(value) {
+  return shareUrlInfo(value)?.seriesId || '';
+}
+
+function extractAssignedJson(source, marker) {
+  const hit = marker.exec(source);
+  if (!hit) return null;
+  let start = source.indexOf('{', hit.index + hit[0].length);
+  if (start < 0) return null;
+  let depth = 0, inString = false, escaped = false;
+  for (let index = start; index < source.length; index += 1) {
+    const ch = source[index];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') { inString = true; continue; }
+    if (ch === '{') depth += 1;
+    else if (ch === '}') {
+      depth -= 1;
+      if (depth === 0) {
+        try { return JSON.parse(source.slice(start, index + 1)); } catch (_) { return null; }
+      }
+    }
+  }
+  return null;
+}
+
+function parseSharePageInfo(bodyText) {
+  const source = String(bodyText || '');
+  const router = extractAssignedJson(source, /window\._ROUTER_DATA\s*=\s*/);
+  const loader = router?.loaderData && typeof router.loaderData === 'object' ? Object.values(router.loaderData) : [];
+  for (const entry of loader) {
+    const pageData = entry?.pageData || entry?.data?.pageData;
+    if (!pageData || typeof pageData !== 'object') continue;
+    const seriesId = String(entry?.params?.series_id || pageData?.params?.series_id || pageData?.series_data?.series_id || pageData?.series_id || '').trim();
+    if (!/^\d{1,30}$/.test(seriesId)) continue;
+    const chapterIds = Array.isArray(pageData.chapter_ids) ? pageData.chapter_ids.map(String) : [];
+    const used = String(pageData.used_chapter_id || '');
+    const position = chapterIds.indexOf(used);
+    const serial = Number(pageData?.series_data?.serial_count);
+    return {
+      seriesId,
+      vid: /^\d{1,30}$/.test(used) ? used : '',
+      vidIndex: position >= 0 ? position + 1 : 0,
+      title: String(pageData?.series_data?.title || '').trim(),
+      cover: String(pageData?.series_data?.series_cover || pageData?.series_data?.series_cover_fallback?.[0] || '').trim(),
+      total: Number.isFinite(serial) && serial > 0 ? serial : chapterIds.length || 0,
+    };
+  }
+  return null;
+}
+
+async function resolveShareTarget(shareUrl) {
   if (typeof shareUrl !== 'string' || shareUrl.length > 8192) throw new Error('分享内容无效或过长');
   const trimmed = shareUrl.trim();
-  if (trimmed.startsWith('reelshort:')) return require('./reelshort').resolveSeriesId(trimmed);
-  if (trimmed.startsWith('dramabox:')) return require('./dramabox').resolveSeriesId(trimmed);
+  if (trimmed.startsWith('reelshort:')) return { seriesId: await require('./reelshort').resolveSeriesId(trimmed), vid: '', vidIndex: 0 };
+  if (trimmed.startsWith('dramabox:')) return { seriesId: await require('./dramabox').resolveSeriesId(trimmed), vid: '', vidIndex: 0 };
   if (trimmed.startsWith('custom:')) {
     if (!/^custom:[a-f\d]{8}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{12}:\d{1,30}$/i.test(trimmed)) throw new Error('自定义剧集编号无效');
     require('./custom-source').assertEnabled(trimmed);
-    return trimmed.toLowerCase();
+    return { seriesId: trimmed.toLowerCase(), vid: '', vidIndex: 0 };
   }
-  if (/^\d{1,30}$/.test(trimmed)) return trimmed;
+  if (/^\d{1,30}$/.test(trimmed)) return { seriesId: trimmed, vid: '', vidIndex: 0 };
   const linkPattern = /https?:\/\/[^\s<>"'，。！？；、【】（）]+/gi;
   // An explicit ID outside URLs is local input; attached links need not be visited or validated.
   const textId = trimmed.replace(linkPattern, ' ').match(/(?:^|[^A-Za-z0-9_])(?:video_)?series_id["']?\s*[:=]\s*["']?(\d{1,30})(?![A-Za-z0-9_])/i)?.[1];
-  if (textId) return textId;
+  if (textId) return { seriesId: textId, vid: '', vidIndex: 0 };
   const link = trimmed.match(linkPattern)?.[0];
   let finalUrl = link ? shareHttpUrl(link.replace(/[),.;!]+$/, '')) : '';
   // Decode URL values separately so encoded digits cannot be truncated by the text matcher.
-  if (finalUrl && new URL(finalUrl).origin === 'https://www.reelshort.com') return require('./reelshort').resolveSeriesId(finalUrl);
-  if (finalUrl && ['https://www.dramabox.com', 'https://www.dramaboxdb.com'].includes(new URL(finalUrl).origin)) return require('./dramabox').resolveSeriesId(finalUrl);
-  const initialId = finalUrl ? seriesIdFromShareUrl(finalUrl) : '';
-  if (initialId) return initialId;
+  if (finalUrl && new URL(finalUrl).origin === 'https://www.reelshort.com') return { seriesId: await require('./reelshort').resolveSeriesId(finalUrl), vid: '', vidIndex: 0 };
+  if (finalUrl && ['https://www.dramabox.com', 'https://www.dramaboxdb.com'].includes(new URL(finalUrl).origin)) return { seriesId: await require('./dramabox').resolveSeriesId(finalUrl), vid: '', vidIndex: 0 };
+  const initial = finalUrl ? shareUrlInfo(finalUrl) : null;
+  if (initial) return initial;
   if (!finalUrl) throw new Error('请输入有效的 HTTP 或 HTTPS 分享链接，或剧集 ID');
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 25000);
@@ -605,8 +695,8 @@ async function resolveSeriesId(shareUrl) {
       if (res.status >= 300 && res.status < 400) {
         if (redirects >= 5) throw new Error('分享链接跳转次数过多');
         finalUrl = shareHttpUrl(res.headers.location, finalUrl);
-        const redirectId = seriesIdFromShareUrl(finalUrl);
-        if (redirectId) return redirectId;
+        const redirectInfo = shareUrlInfo(finalUrl);
+        if (redirectInfo) return redirectInfo;
         continue;
       }
       bodyText = typeof res.data === 'string' ? res.data : '';
@@ -619,12 +709,20 @@ async function resolveSeriesId(shareUrl) {
     throw new Error(reason);
   } finally { clearTimeout(timer); }
 
-  const urlId = seriesIdFromShareUrl(finalUrl);
-  if (urlId) return urlId;
+  const urlInfo = finalUrl ? shareUrlInfo(finalUrl) : null;
+  if (urlInfo) return urlInfo;
+  const pageInfo = parseSharePageInfo(bodyText);
+  if (pageInfo) return pageInfo;
   const match = bodyText.match(/video_series_id=(\d{1,30})(?!\d)/)
+    || bodyText.match(/"video_series_id"\s*:\s*"(\d{1,30})"/)
+    || bodyText.match(/"params"\s*:\s*\{[^{}]*"series_id"\s*:\s*"(\d{1,30})"/)
     || bodyText.match(/"(?:video_id|series_id)"\s*:\s*"(\d{1,30})"/);
-  if (match) return match[1];
+  if (match) return { seriesId: match[1], vid: '', vidIndex: 0 };
   throw new Error('无法从分享链接解析剧集 ID');
+}
+
+async function resolveSeriesId(shareUrl) {
+  return (await resolveShareTarget(shareUrl)).seriesId;
 }
 
 /**
@@ -1631,6 +1729,8 @@ function clearResponseCache() {
 
 module.exports = {
   resolveSeriesId,
+  resolveShareTarget,
+  parseSharePageInfo,
   fetchEpisodeList,
   fetchEpisodeListFromWeb,
   fetchPublicFallbackPlayUrl,

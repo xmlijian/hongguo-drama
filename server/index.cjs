@@ -6,6 +6,7 @@ const crypto = require('node:crypto');
 const { Storage, fail, safeError, assertFields, numericId } = require('./storage.cjs');
 const defaultMedia = require('./media.cjs');
 const { backfillMissingMetadata } = require('./nfo.cjs');
+const { resolveShare } = require('./share.cjs');
 const { search: searchHongguo } = require('./search.cjs');
 const { DOWNLOAD_QUALITY_OPTIONS } = require('../src/native/download-quality');
 const PUBLIC = path.join(__dirname, 'public');
@@ -142,6 +143,17 @@ function createApp({ token, dataRoot, downloadRoot, media = defaultMedia, search
       }
       if (request.method !== 'POST') throw fail('接口不存在', 404);
       const payload = await body(request);
+      if (route === '/api/resolve') {
+        assertFields(payload, ['text']);
+        if (typeof payload.text !== 'string' || !payload.text.trim() || payload.text.length > 8192) throw fail('分享链接内容无效');
+        if (reading >= 2) throw fail('上游查询繁忙，请稍后重试', 429);
+        reading++;
+        try {
+          const resolved = await resolveShare(payload.text, { series: media.series, deadline: Date.now() + 20000 });
+          send(200, { success: true, ...resolved });
+        } finally { reading--; }
+        return;
+      }
       if (route === '/api/downloads') {
         assertFields(payload, ['seriesId', 'episodeIds', 'quality']); numericId(payload.seriesId);
         store.checkRoot();

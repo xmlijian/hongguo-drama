@@ -39,7 +39,7 @@
         <div class="section-heading"><div><h1 id="search-title">搜索剧集</h1><p>下载在 NAS 后台继续，关闭页面不影响任务。</p></div></div>
         <form id="search-form" class="search-form">
           <label class="sr-only" for="query">剧名或关键词</label>
-          <input id="query" type="search" required maxlength="100" placeholder="输入剧名或关键词" autocomplete="off">
+          <input id="query" type="search" required maxlength="500" placeholder="输入剧名、关键词，或粘贴红果分享链接" autocomplete="off">
           <button id="search-button" class="primary" type="submit">搜索</button>
         </form>
         <div class="search-layout">
@@ -55,7 +55,7 @@
               <div class="detail-heading"><h2 id="detail-title" tabindex="-1"></h2><p id="episode-total"></p></div>
               <div class="selection-toolbar"><span id="selection-count">已选 0 集</span><div><button id="select-all" type="button" class="quiet">全选</button><button id="clear-selection" type="button" class="quiet">清空</button></div></div>
               <div id="episodes" class="episodes" role="group" aria-label="选择分集"></div>
-              <div class="download-toolbar"><label for="quality">下载画质</label><select id="quality"><option value="auto">自动</option><option value="1080p">1080P</option><option value="720p">720P</option><option value="540p">540P</option><option value="360p">360P</option></select><button id="download" type="button" class="primary" disabled>下载选中分集</button></div>
+              <div class="download-toolbar"><label for="quality">下载画质</label><select id="quality"><option value="auto">自动</option><option value="1080p">1080P</option><option value="720p">720P</option><option value="540p">540P</option><option value="360p">360P</option></select><button id="download" type="button" class="primary" disabled>下载选中分集</button><button id="download-season" type="button" disabled>下载整季</button></div>
               <p class="hint">保存到部署时挂载的下载目录。实际画质与可用性取决于片源。</p>
             </div>
           </section>
@@ -81,6 +81,7 @@
         <div class="table-scroll"><table><thead><tr><th>方法与路径</th><th>用途 / 请求正文</th></tr></thead><tbody>
           <tr><td><code>GET /api/status</code></td><td>验证令牌、查看下载目录与版本</td></tr>
           <tr><td><code>GET /api/search?q=剧名&amp;page=1</code></td><td>搜索，结果位于 <code>results</code></td></tr>
+          <tr><td><code>POST /api/resolve</code></td><td><code>{"text":"红果分享链接或分享文本"}</code>，解析为剧集及全部季</td></tr>
           <tr><td><code>GET /api/series/:seriesId</code></td><td>剧集详情，<code>series.episodes</code> 提供分集 <code>vid</code></td></tr>
           <tr><td><code>POST /api/downloads</code></td><td><code>{"seriesId":"剧集ID","episodeIds":["分集vid"],"quality":"auto"}</code></td></tr>
           <tr><td><code>GET /api/tasks</code></td><td>下载与合并状态，结果位于 <code>tasks</code></td></tr>

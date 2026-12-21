@@ -132,9 +132,89 @@ $('logout').addEventListener('click', () => disconnect());
 for (const button of document.querySelectorAll('[data-view]')) button.addEventListener('click', () => showView(button.dataset.view));
 document.querySelector('.brand').addEventListener('click', (event) => { event.preventDefault(); showView('search'); });
 
+function renderResults(results) {
+  $('results').replaceChildren();
+  for (const result of results) {
+    const button = element('button', undefined, 'result');
+    button.type = 'button';
+    button.dataset.seriesId = String(result.series_id);
+    button.setAttribute('aria-pressed', String(String(state.series?.series_id) === String(result.series_id)));
+    try {
+      const cover = new URL(result.cover);
+      if (cover.protocol === 'https:' && !cover.username && !cover.password) {
+        const img = element('img');
+        img.src = cover.href;
+        img.alt = '';
+        img.loading = 'lazy';
+        img.referrerPolicy = 'no-referrer';
+        img.addEventListener('error', () => img.remove(), { once: true });
+        button.append(img);
+      }
+    } catch { /* Missing covers do not block selecting a series. */ }
+    const label = element('span');
+    label.append(element('span', result.series_title || '未命名剧集', 'result-title'));
+    const meta = [];
+    if (Number(result.season) > 1 || result.multi_season) meta.push(`第 ${Number(result.season) || 1} 季`);
+    if (result.total) meta.push(`共 ${result.total} 集`);
+    meta.push('查看分集');
+    label.append(element('span', meta.join(' · '), 'result-meta'));
+    button.append(label);
+    button.addEventListener('click', () => loadSeries(result.series_id));
+    $('results').append(button);
+  }
+}
+
+function looksLikeShare(value) {
+  return /https?:\/\//i.test(value)
+    || /(?:^|\s)(?:video_series_id|series_id)\s*[:=]/i.test(value)
+    || /^\d{15,30}$/.test(value);
+}
+
+async function resolveShareLink(text) {
+  const request = ++state.searchRequest;
+  const session = state.session;
+  $('search-button').disabled = true;
+  $('previous-page').disabled = true;
+  $('next-page').disabled = true;
+  $('search-button').textContent = '解析中…';
+  $('search-status').textContent = '正在解析分享链接…';
+  $('search-status').hidden = false;
+  notice('');
+  try {
+    const data = await api('/resolve', { text });
+    if (request !== state.searchRequest || session !== state.session) return;
+    const seasons = Array.isArray(data.seasons) && data.seasons.length
+      ? data.seasons
+      : [{ series_id: data.series_id, series_title: data.series_title, cover: data.cover, total: data.total, season: data.season, multi_season: false }];
+    state.query = '';
+    state.page = 1;
+    renderResults(seasons);
+    $('search-status').textContent = '';
+    $('search-status').hidden = true;
+    $('page-label').textContent = '';
+    $('previous-page').hidden = true;
+    $('next-page').hidden = true;
+    await loadSeries(data.series_id);
+    if (data.episode_index > 0) notice(`分享链接指向第 ${data.episode_index} 集，已载入所在分季，可点击“下载整季”。`);
+  } catch (error) {
+    if (request !== state.searchRequest || session !== state.session) return;
+    $('search-status').textContent = '分享链接解析失败，请检查链接后重试。';
+    $('search-status').hidden = false;
+    notice(error, true);
+  } finally {
+    if (request === state.searchRequest) {
+      $('search-button').disabled = false;
+      $('search-button').textContent = '搜索';
+      $('previous-page').disabled = false;
+      $('next-page').disabled = false;
+    }
+  }
+}
+
 async function search(page) {
   const query = $('query').value.trim();
   if (!query) return;
+  if (looksLikeShare(query)) { await resolveShareLink(query); return; }
   const request = ++state.searchRequest;
   const session = state.session;
   $('search-button').disabled = true;
@@ -150,35 +230,7 @@ async function search(page) {
     state.query = query;
     state.page = page;
     const results = Array.isArray(data.results) ? data.results : [];
-    $('results').replaceChildren();
-    for (const result of results) {
-      const button = element('button', undefined, 'result');
-      button.type = 'button';
-      button.dataset.seriesId = String(result.series_id);
-      button.setAttribute('aria-pressed', String(String(state.series?.series_id) === String(result.series_id)));
-      try {
-        const cover = new URL(result.cover);
-        if (cover.protocol === 'https:' && !cover.username && !cover.password) {
-          const img = element('img');
-          img.src = cover.href;
-          img.alt = '';
-          img.loading = 'lazy';
-          img.referrerPolicy = 'no-referrer';
-          img.addEventListener('error', () => img.remove(), { once: true });
-          button.append(img);
-        }
-      } catch { /* Missing covers do not block selecting a series. */ }
-      const label = element('span');
-      label.append(element('span', result.series_title || '未命名剧集', 'result-title'));
-      const meta = [];
-      if (Number(result.season) > 1 || result.multi_season) meta.push(`第 ${Number(result.season) || 1} 季`);
-      if (result.total) meta.push(`共 ${result.total} 集`);
-      meta.push('查看分集');
-      label.append(element('span', meta.join(' · '), 'result-meta'));
-      button.append(label);
-      button.addEventListener('click', () => loadSeries(result.series_id));
-      $('results').append(button);
-    }
+    renderResults(results);
     $('search-status').textContent = results.length ? '' : '没有找到相关剧集，换个关键词试试。';
     $('search-status').hidden = Boolean(results.length);
     $('page-label').textContent = `第 ${page} 页`;
@@ -256,6 +308,8 @@ function updateSelection() {
   $('selection-count').textContent = `已选 ${state.selected.size} 集`;
   $('download').disabled = state.downloading || !state.selected.size || !state.series;
   $('download').textContent = state.downloading ? '正在提交…' : state.selected.size ? `下载选中 ${state.selected.size} 集` : '下载选中分集';
+  $('download-season').disabled = state.downloading || !state.series || !(state.series.episodes?.length);
+  $('download-season').textContent = state.downloading ? '正在提交…' : '下载整季';
 }
 function selectEpisodes(all) {
   state.selected.clear();
@@ -267,13 +321,12 @@ function selectEpisodes(all) {
 }
 $('select-all').addEventListener('click', () => selectEpisodes(true));
 $('clear-selection').addEventListener('click', () => selectEpisodes(false));
-$('download').addEventListener('click', async () => {
-  if (!state.series || !state.selected.size || $('download').disabled) return;
+async function submitDownload() {
+  if (!state.series || !state.selected.size || state.downloading) return;
   const session = state.session;
   const series = state.series;
   state.downloading = true;
-  $('download').disabled = true;
-  $('download').textContent = '正在提交…';
+  updateSelection();
   try {
     const data = await api('/downloads', { seriesId: String(series.series_id), episodeIds: [...state.selected], quality: $('quality').value });
     if (session !== state.session) return;
@@ -285,6 +338,12 @@ $('download').addEventListener('click', async () => {
   } finally {
     if (session === state.session) { state.downloading = false; updateSelection(); }
   }
+}
+$('download').addEventListener('click', submitDownload);
+$('download-season').addEventListener('click', () => {
+  if (!state.series || state.downloading) return;
+  selectEpisodes(true);
+  submitDownload();
 });
 
 function updateMerge() {
